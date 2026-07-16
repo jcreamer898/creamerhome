@@ -1,6 +1,9 @@
 import type { Route } from "./+types/settings.hue";
 import { Form } from "react-router";
-import { createHueApplicationKey, listHueLights } from "~/connectors/hue/client.server";
+import {
+  createHueApplicationKey,
+  listHueRooms,
+} from "~/connectors/hue/client.server";
 import { discoverHueBridges } from "~/connectors/hue/discovery.server";
 import { getConfigValue, setConfigValue } from "~/lib/config.server";
 
@@ -10,7 +13,8 @@ export async function loader() {
 
   let lightCount = 0;
   if (bridgeIp && applicationKey) {
-    lightCount = (await listHueLights().catch(() => [])).length;
+    const rooms = await listHueRooms().catch(() => []);
+    lightCount = rooms.reduce((total, room) => total + room.lights.length, 0);
   }
 
   return { bridgeIp, applicationKey, lightCount };
@@ -55,7 +59,10 @@ export async function action({ request }: Route.ActionArgs) {
   return { ok: false, message: "Unknown action." };
 }
 
-export default function HueSettings({ loaderData, actionData }: Route.ComponentProps) {
+export default function HueSettings({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
   return (
     <div className="space-y-4">
       <h2 className="text-lg font-semibold">Philips Hue Settings</h2>
@@ -67,7 +74,9 @@ export default function HueSettings({ loaderData, actionData }: Route.ComponentP
           {actionData.message}
         </p>
       ) : null}
-      <p className="text-sm text-slate-600">Detected lights: {loaderData.lightCount}</p>
+      <p className="text-sm text-slate-600">
+        Detected lights: {loaderData.lightCount}
+      </p>
 
       <Form method="post" className="space-y-3">
         <input type="hidden" name="intent" value="save-config" />
@@ -80,14 +89,19 @@ export default function HueSettings({ loaderData, actionData }: Route.ComponentP
           />
         </label>
         <label className="block">
-          <span className="mb-1 block text-sm font-medium">Application Key</span>
+          <span className="mb-1 block text-sm font-medium">
+            Application Key
+          </span>
           <input
             className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm"
             name="applicationKey"
             defaultValue={loaderData.applicationKey}
           />
         </label>
-        <button type="submit" className="rounded bg-slate-900 px-4 py-2 text-white">
+        <button
+          type="submit"
+          className="rounded bg-slate-900 px-4 py-2 text-white"
+        >
           Save Configuration
         </button>
       </Form>
@@ -95,7 +109,10 @@ export default function HueSettings({ loaderData, actionData }: Route.ComponentP
       <div className="flex flex-wrap gap-3">
         <Form method="post">
           <input type="hidden" name="intent" value="discover" />
-          <button type="submit" className="rounded bg-slate-200 px-4 py-2 text-slate-900">
+          <button
+            type="submit"
+            className="rounded bg-slate-200 px-4 py-2 text-slate-900"
+          >
             Discover Bridge
           </button>
         </Form>
@@ -108,7 +125,10 @@ export default function HueSettings({ loaderData, actionData }: Route.ComponentP
             placeholder="Bridge IP"
             className="rounded border border-slate-300 px-3 py-2"
           />
-          <button type="submit" className="rounded bg-emerald-600 px-4 py-2 text-white">
+          <button
+            type="submit"
+            className="rounded bg-emerald-600 px-4 py-2 text-white"
+          >
             Pair (Press Bridge Button)
           </button>
         </Form>

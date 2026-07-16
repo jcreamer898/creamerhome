@@ -66,6 +66,14 @@ export default function App({ loaderData }: Route.ComponentProps) {
                 Dashboard
               </NavLink>
               <NavLink
+                to="/rooms"
+                className={({ isActive }) =>
+                  `rounded-md px-3 py-1.5 ${isActive ? "bg-slate-900 text-white" : "bg-slate-100"}`
+                }
+              >
+                Rooms
+              </NavLink>
+              <NavLink
                 to="/settings/hue"
                 className={({ isActive }) =>
                   `rounded-md px-3 py-1.5 ${isActive ? "bg-slate-900 text-white" : "bg-slate-100"}`
@@ -77,9 +85,14 @@ export default function App({ loaderData }: Route.ComponentProps) {
 
             {loaderData.user ? (
               <div className="flex items-center gap-2 text-sm">
-                <span className="text-slate-600">{loaderData.user.displayName}</span>
+                <span className="text-slate-600">
+                  {loaderData.user.displayName}
+                </span>
                 <Form method="post" action="/auth/logout">
-                  <button type="submit" className="rounded bg-slate-200 px-3 py-1.5">
+                  <button
+                    type="submit"
+                    className="rounded bg-slate-200 px-3 py-1.5"
+                  >
                     Sign out
                   </button>
                 </Form>
@@ -87,7 +100,10 @@ export default function App({ loaderData }: Route.ComponentProps) {
             ) : (
               <Form method="post" action="/auth/microsoft">
                 <input type="hidden" name="next" value="/" />
-                <button type="submit" className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white">
+                <button
+                  type="submit"
+                  className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white"
+                >
                   Sign in with Microsoft
                 </button>
               </Form>

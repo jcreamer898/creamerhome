@@ -1,6 +1,6 @@
 import https from "node:https";
 import { getConfigValue } from "~/lib/config.server";
-import type { HueLight } from "./types";
+import type { HueLight, HueRoom, HueScene } from "./types";
 
 type HueResourceRecord = {
   id: string;
@@ -11,8 +11,22 @@ type HueResourceRecord = {
 };
 
 type HueRoomRecord = {
+  id: string;
   metadata?: { name?: string };
   children?: Array<{ rid?: string }>;
+  services?: Array<{ rid?: string; rtype?: string }>;
+};
+
+type HueSceneRecord = {
+  id: string;
+  metadata?: { name?: string };
+  group?: { rid?: string; rtype?: string };
+};
+
+type HueGroupedLightRecord = {
+  id: string;
+  on?: { on?: boolean };
+  dimming?: { brightness?: number };
 };
 
 const hueJsonRequest = async <T>(
@@ -44,8 +58,14 @@ const hueJsonRequest = async <T>(
         });
         response.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8");
-          const json = text ? (JSON.parse(text) as T) : ({} as T);
-          resolve(json);
+          try {
+            const json = text ? (JSON.parse(text) as T) : ({} as T);
+            resolve(json);
+          } catch {
+            reject(
+              new Error(`Hue bridge returned a non-JSON response for ${path}.`),
+            );
+          }
         });
       },
     );
@@ -69,81 +89,161 @@ const getHueCredentials = () => {
   return { bridgeIp, applicationKey };
 };
 
-export const createHueApplicationKey = async (bridgeIp: string): Promise<string> => {
-  const response = await new Promise<Array<{ success?: { username?: string }; error?: unknown }>>(
-    (resolve, reject) => {
-      const payload = JSON.stringify({
-        devicetype: "creamerhome#server",
-        generateclientkey: true,
-      });
+export const createHueApplicationKey = async (
+  bridgeIp: string,
+): Promise<string> => {
+  const response = await new Promise<
+    Array<{ success?: { username?: string }; error?: unknown }>
+  >((resolve, reject) => {
+    const payload = JSON.stringify({
+      devicetype: "creamerhome#server",
+      generateclientkey: true,
+    });
 
-      const request = https.request(
-        {
-          host: bridgeIp,
-          path: "/api",
-          method: "POST",
-          rejectUnauthorized: false,
-          headers: {
-            "Content-Type": "application/json",
-            "Content-Length": Buffer.byteLength(payload),
-          },
+    const request = https.request(
+      {
+        host: bridgeIp,
+        path: "/api",
+        method: "POST",
+        rejectUnauthorized: false,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
         },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer) => chunks.push(chunk));
-          res.on("end", () => {
-            const text = Buffer.concat(chunks).toString("utf8");
-            resolve(JSON.parse(text) as Array<{ success?: { username?: string } }>);
-          });
-        },
-      );
-      request.on("error", reject);
-      request.write(payload);
-      request.end();
-    },
-  );
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          resolve(
+            JSON.parse(text) as Array<{ success?: { username?: string } }>,
+          );
+        });
+      },
+    );
+    request.on("error", reject);
+    request.write(payload);
+    request.end();
+  });
 
   const key = response[0]?.success?.username;
   if (!key) {
-    throw new Error("Hue pairing failed. Press the bridge button and retry within 30 seconds.");
+    throw new Error(
+      "Hue pairing failed. Press the bridge button and retry within 30 seconds.",
+    );
   }
 
   return key;
 };
 
-export const listHueLights = async (): Promise<HueLight[]> => {
-  const { bridgeIp, applicationKey } = getHueCredentials();
-  const [lightPayload, roomPayload] = await Promise.all([
-    hueJsonRequest<{ data: HueResourceRecord[] }>(bridgeIp, applicationKey, "/clip/v2/resource/light"),
-    hueJsonRequest<{ data: HueRoomRecord[] }>(bridgeIp, applicationKey, "/clip/v2/resource/room"),
-  ]);
+const compareByName = <T extends { name: string }>(a: T, b: T): number =>
+  a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 
-  const deviceToRoom = new Map<string, string>();
-  roomPayload.data.forEach((room) => {
+const toHueLight = (record: HueResourceRecord, roomName: string): HueLight => ({
+  id: record.id,
+  name: record.metadata?.name ?? "Unnamed Light",
+  roomName,
+  on: Boolean(record.on?.on),
+  brightness: Math.round(record.dimming?.brightness ?? 0),
+});
+
+export const listHueRooms = async (): Promise<HueRoom[]> => {
+  const { bridgeIp, applicationKey } = getHueCredentials();
+  const [lightPayload, roomPayload, scenePayload, groupPayload] =
+    await Promise.all([
+      hueJsonRequest<{ data: HueResourceRecord[] }>(
+        bridgeIp,
+        applicationKey,
+        "/clip/v2/resource/light",
+      ),
+      hueJsonRequest<{ data: HueRoomRecord[] }>(
+        bridgeIp,
+        applicationKey,
+        "/clip/v2/resource/room",
+      ),
+      hueJsonRequest<{ data: HueSceneRecord[] }>(
+        bridgeIp,
+        applicationKey,
+        "/clip/v2/resource/scene",
+      ),
+      hueJsonRequest<{ data: HueGroupedLightRecord[] }>(
+        bridgeIp,
+        applicationKey,
+        "/clip/v2/resource/grouped_light",
+      ),
+    ]);
+
+  const groupedById = new Map(
+    groupPayload.data.map((group) => [group.id, group]),
+  );
+
+  const rooms: HueRoom[] = roomPayload.data.map((room) => {
     const roomName = room.metadata?.name ?? "Unassigned";
-    room.children?.forEach((child) => {
-      if (child.rid) {
-        deviceToRoom.set(child.rid, roomName);
-      }
-    });
+    const groupedLightId =
+      room.services?.find((service) => service.rtype === "grouped_light")
+        ?.rid ?? null;
+    const grouped = groupedLightId
+      ? groupedById.get(groupedLightId)
+      : undefined;
+    const deviceRids = new Set(
+      (room.children ?? [])
+        .map((child) => child.rid)
+        .filter((rid): rid is string => Boolean(rid)),
+    );
+
+    const lights = lightPayload.data
+      .filter((light) => light.owner?.rid && deviceRids.has(light.owner.rid))
+      .map((light) => toHueLight(light, roomName))
+      .sort(compareByName);
+
+    const scenes: HueScene[] = scenePayload.data
+      .filter((scene) => scene.group?.rid === room.id)
+      .map((scene) => ({
+        id: scene.id,
+        name: scene.metadata?.name ?? "Scene",
+        roomId: room.id,
+      }))
+      .sort(compareByName);
+
+    return {
+      id: room.id,
+      name: roomName,
+      groupedLightId,
+      on: Boolean(grouped?.on?.on),
+      brightness: Math.round(grouped?.dimming?.brightness ?? 0),
+      lights,
+      scenes,
+    };
   });
 
-  return lightPayload.data
-    .map((light) => ({
-      id: light.id,
-      name: light.metadata?.name ?? "Unnamed Light",
-      roomName: light.owner?.rid ? (deviceToRoom.get(light.owner.rid) ?? "Unassigned") : "Unassigned",
-      on: Boolean(light.on?.on),
-      brightness: Math.round(light.dimming?.brightness ?? 0),
-    }))
-    .sort(
-      (a, b) =>
-        a.roomName.localeCompare(b.roomName, undefined, { sensitivity: "base" }) ||
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-    );
+  const assignedLightIds = new Set(
+    rooms.flatMap((room) => room.lights.map((light) => light.id)),
+  );
+  const orphanLights = lightPayload.data
+    .filter((light) => !assignedLightIds.has(light.id))
+    .map((light) => toHueLight(light, "Unassigned"))
+    .sort(compareByName);
+
+  if (orphanLights.length > 0) {
+    rooms.push({
+      id: "unassigned",
+      name: "Unassigned",
+      groupedLightId: null,
+      on: orphanLights.some((light) => light.on),
+      brightness: 0,
+      lights: orphanLights,
+      scenes: [],
+    });
+  }
+
+  return rooms.sort(compareByName);
 };
 
-export const setHueLightPower = async (lightId: string, on: boolean): Promise<void> => {
+export const setHueLightPower = async (
+  lightId: string,
+  on: boolean,
+): Promise<void> => {
   const { bridgeIp, applicationKey } = getHueCredentials();
   await hueJsonRequest(
     bridgeIp,
@@ -154,7 +254,10 @@ export const setHueLightPower = async (lightId: string, on: boolean): Promise<vo
   );
 };
 
-export const setHueLightBrightness = async (lightId: string, brightness: number): Promise<void> => {
+export const setHueLightBrightness = async (
+  lightId: string,
+  brightness: number,
+): Promise<void> => {
   const { bridgeIp, applicationKey } = getHueCredentials();
   const next = Math.max(1, Math.min(100, Math.round(brightness)));
   await hueJsonRequest(
@@ -163,5 +266,45 @@ export const setHueLightBrightness = async (lightId: string, brightness: number)
     `/clip/v2/resource/light/${lightId}`,
     "PUT",
     { dimming: { brightness: next } },
+  );
+};
+
+export const setHueGroupPower = async (
+  groupedLightId: string,
+  on: boolean,
+): Promise<void> => {
+  const { bridgeIp, applicationKey } = getHueCredentials();
+  await hueJsonRequest(
+    bridgeIp,
+    applicationKey,
+    `/clip/v2/resource/grouped_light/${groupedLightId}`,
+    "PUT",
+    { on: { on } },
+  );
+};
+
+export const setHueGroupBrightness = async (
+  groupedLightId: string,
+  brightness: number,
+): Promise<void> => {
+  const { bridgeIp, applicationKey } = getHueCredentials();
+  const next = Math.max(1, Math.min(100, Math.round(brightness)));
+  await hueJsonRequest(
+    bridgeIp,
+    applicationKey,
+    `/clip/v2/resource/grouped_light/${groupedLightId}`,
+    "PUT",
+    { dimming: { brightness: next } },
+  );
+};
+
+export const recallHueScene = async (sceneId: string): Promise<void> => {
+  const { bridgeIp, applicationKey } = getHueCredentials();
+  await hueJsonRequest(
+    bridgeIp,
+    applicationKey,
+    `/clip/v2/resource/scene/${sceneId}`,
+    "PUT",
+    { recall: { action: "active" } },
   );
 };

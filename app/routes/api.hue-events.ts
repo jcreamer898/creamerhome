@@ -1,23 +1,25 @@
 import type { Route } from "./+types/api.hue-events";
-import { listHueLights } from "~/connectors/hue/client.server";
+import { listHueRooms } from "~/connectors/hue/client.server";
 
 const encoder = new TextEncoder();
 
 export async function loader({ request }: Route.LoaderArgs) {
   const stream = new ReadableStream({
     start(controller) {
-      const pushLights = async () => {
+      const pushRooms = async () => {
         try {
-          const lights = await listHueLights();
-          controller.enqueue(encoder.encode(`event: lights\ndata: ${JSON.stringify(lights)}\n\n`));
+          const rooms = await listHueRooms();
+          controller.enqueue(
+            encoder.encode(`event: rooms\ndata: ${JSON.stringify(rooms)}\n\n`),
+          );
         } catch {
-          controller.enqueue(encoder.encode("event: lights\ndata: []\n\n"));
+          controller.enqueue(encoder.encode("event: rooms\ndata: []\n\n"));
         }
       };
 
-      void pushLights();
+      void pushRooms();
       const timer = setInterval(() => {
-        void pushLights();
+        void pushRooms();
       }, 5000);
 
       request.signal.addEventListener("abort", () => {
